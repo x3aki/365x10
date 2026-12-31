@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="10 Sekunden">
+<title>10 Sekunden am Tag</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1f4,#14181d);--fg:light-dark(#17202a,#eef1f4);--line:light-dark(#cfd6de,#323b46);--acc:light-dark(#c4264e,#e0486d)}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:600px;padding:calc(16px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom));background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+h1{margin:0;font-size:1.8rem}
+button,select,.btn{font:inherit;padding:12px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--fg);width:100%;margin-top:8px;display:block;text-align:center}
+.main{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+h2{font-size:1rem;margin:20px 0 6px}
+.g{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.g button{margin:0;padding:0;aspect-ratio:1;border-radius:6px;font-size:13px}
+.g .on{background:var(--acc);border-color:var(--acc);color:#fff}
+.g .today{outline:3px solid var(--fg)}
+video,canvas{width:100%;max-height:65vh;background:#000;border-radius:12px;margin-top:8px}
+dialog{width:min(94vw,420px);border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--fg)}
+[hidden]{display:none!important}
+</style></head><body>
+<h1>10 Sekunden am Tag</h1>
+<p id="sum"></p>
+<button class="main" id="now">Heute aufnehmen</button>
+<select id="month" aria-label="Monat für den Film"></select>
+<button id="make">Monatsfilm erstellen</button>
+<div id="year"></div>
+
+<dialog id="dlg">
+  <strong id="title"></strong>
+  <video id="view" playsinline></video>
+  <canvas id="cv" width="720" height="1280" hidden></canvas>
+  <p id="msg" aria-live="polite"></p>
+  <button class="main" id="rec">Aufnahme starten</button>
+  <label class="btn" id="imp">Aus Galerie wählen<input type="file" id="file" accept="video/*" hidden></label>
+  <button id="save">Video sichern</button>
+  <button id="close">Schließen</button>
+</dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const Y=Math.max(2027,new Date().getFullYear());
+const key=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const names=[...Array(12)].map((_,i)=>new Date(Y,i).toLocaleString('de',{month:'long'}));
+let db,day,stream,recorder,output,abort=false,url;
+
+const open=indexedDB.open('zehnsekunden',1);
+open.onupgradeneeded=()=>open.result.createObjectStore('clips');
+open.onsuccess=()=>{db=open.result;draw()};
+open.onerror=()=>$('sum').textContent='Speichern geht in diesem Browser nicht.';
+const req=(mode,fn)=>new Promise((ok,no)=>{const t=db.transaction('clips',mode),r=fn(t.objectStore('clips'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)});
+const get=k=>req('readonly',s=>s.get(k));
+
+async function draw(){
+  const have=new Set(await req('readonly',s=>s.getAllKeys()));
+  $('sum').textContent=`${[...have].filter(k=>k.startsWith(Y)).length} Tage von ${Y} gefilmt`;
+  $('year').replaceChildren(...names.flatMap((n,m)=>{
+    const h=document.createElement('h2'),g=document.createElement('div');
+    h.textContent=n;g.className='g';
+    for(let d=1;d<=new Date(Y,m+1,0).getDate();d++){
+      const k=key(new Date(Y,m,d)),b=document.createElement('button');
+      b.textContent=d;
+      b.className=(have.has(k)?'on':'')+(k===key(new Date())?' today':'');
+      b.disabled=k>key(new Date());
+      b.onclick=()=>show(k);
+      g.append(b);
+    }
+    return [h,g];
+  }));
+}
+names.forEach((n,i)=>$('month').add(new Option(n,i)));
+$('month').value=new Date().getFullYear()===Y?new Date().getMonth():0;
+
+function src(blob){
+  if(url)URL.revokeObjectURL(url);
+  url=blob?URL.createObjectURL(blob):null;
+  const v=$('view');v.srcObject=null;v.muted=false;
+  if(url){v.src=url;v.controls=true}else{v.removeAttribute('src');v.controls=false;v.load()}
+}
+function ui(film){
+  $('view').hidden=film;$('cv').hidden=!film;
+  $('rec').hidden=$('imp').hidden=film;$('msg').textContent='';
+}
+async function show(k){
+  day=k;ui(false);$('title').textContent=k.split('-').reverse().join('.');
+  output=await get(k);src(output);
+  $('save').hidden=!output;
+  $('rec').textContent=output?'Neu aufnehmen':'Aufnahme starten';
+  $('dlg').showModal();
+}
+$('now').onclick=()=>show(key(new Date()));
+
+async function store(blob){
+  try{
+    await req('readwrite',s=>s.put(blob,day));
+    navigator.storage?.persist?.();
+    output=blob;src(blob);$('save').hidden=false;$('msg').textContent='Gespeichert.';draw();
+  }catch(e){$('msg').textContent='Nicht gespeichert. Ist der Speicher voll?'}
+}
+function stop(){stream?.getTracks().forEach(t=>t.stop());stream=null}
+
+$('rec').onclick=async()=>{
+  $('rec').disabled=true;
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:true});
+    if(!$('dlg').open){s.getTracks().forEach(t=>t.stop());$('rec').disabled=false;return}
+    stream=s;src(null);const v=$('view');v.muted=true;v.srcObject=s;await v.play();
+    const parts=[],r=recorder=new MediaRecorder(s);
+    let left=10,timer;
+    r.ondataavailable=e=>parts.push(e.data);
+    r.onstop=()=>{clearInterval(timer);stop();$('rec').disabled=false;if(!abort)store(new Blob(parts,{type:r.mimeType}))};
+    abort=false;r.start();$('msg').textContent='Noch 10 Sekunden';
+    timer=setInterval(()=>{if(--left>0)$('msg').textContent=`Noch ${left} Sekunden`;else r.stop()},1000);
+  }catch(e){stop();$('rec').disabled=false;$('msg').textContent='Kamera nicht verfügbar. Erlaube den Zugriff oder wähle ein Video aus der Galerie.'}
+};
+$('file').onchange=e=>{const f=e.target.files[0];if(f)store(f);e.target.value=''};
+
+$('save').onclick=async()=>{
+  const name=`${day}.${output.type.includes('webm')?'webm':output.type.includes('quicktime')?'mov':'mp4'}`;
+  const f=new File([output],name,{type:output.type});
+  if(navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]})}catch(e){}return}
+  const a=document.createElement('a'),u=URL.createObjectURL(f);a.href=u;a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(u),60000);
+};
+$('close').onclick=()=>$('dlg').close();
+$('dlg').onclose=()=>{abort=true;if(recorder?.state==='recording')recorder.stop();stop();src(null)};
+
+/* Spielt die Clips nacheinander ab und nimmt Bild und Ton dabei neu auf */
+$('make').onclick=async()=>{
+  const m=+$('month').value,v=$('view'),c=$('cv'),x=c.getContext('2d');
+  const audio=new AudioContext();audio.resume();
+  if(!v.audioNode){v.audioNode=audio.createMediaElementSource(v);v.audioNode.connect(audio.destination);v.audioCtx=audio}else audio.close();
+  const ctx=v.audioCtx;ctx.resume();
+  v.play().catch(()=>{});
+  ui(true);day=`Film-${Y}-${m+1}`;$('title').textContent=`${names[m]} ${Y}`;$('save').hidden=true;$('dlg').showModal();
+  const prefix=key(new Date(Y,m,1)).slice(0,8);
+  const keys=(await req('readonly',s=>s.getAllKeys())).filter(k=>k.startsWith(prefix));
+  if(!keys.length){$('msg').textContent='In diesem Monat gibt es noch keine Videos.';return}
+  const dest=ctx.createMediaStreamDestination();
+  v.audioNode.disconnect();v.audioNode.connect(dest);
+  const out=c.captureStream(30);dest.stream.getAudioTracks().forEach(t=>out.addTrack(t));
+  const parts=[],r=recorder=new MediaRecorder(out),skipped=[];
+  r.ondataavailable=e=>parts.push(e.data);
+  abort=false;x.fillRect(0,0,720,1280);
+  const paint=setInterval(()=>{
+    if(!v.videoWidth)return;
+    const s=Math.min(720/v.videoWidth,1280/v.videoHeight),w=v.videoWidth*s,h=v.videoHeight*s;
+    x.fillStyle='#000';x.fillRect(0,0,720,1280);x.drawImage(v,(720-w)/2,(1280-h)/2,w,h);
+    x.fillStyle='#fff';x.font='32px system-ui';x.fillText(v.dataset.day,32,1240);
+  },33);
+  let lock;try{lock=await navigator.wakeLock?.request('screen')}catch(e){}
+  r.start();r.pause();
+  for(const[i,k]of keys.entries()){
+    if(abort)break;
+    $('msg').textContent=`Clip ${i+1} von ${keys.length}. Seite offen lassen.`;
+    try{
+      src(await get(k));v.controls=false;v.dataset.day=k.split('-').reverse().join('.');
+      await v.play();r.resume();
+      await new Promise(done=>{const end=()=>{clearTimeout(t);v.onended=v.ontimeupdate=null;done()},t=setTimeout(end,12000);v.onended=end;v.ontimeupdate=()=>{if(v.currentTime>=10)end()}});
+      v.pause();r.pause();
+    }catch(e){skipped.push(v.dataset.day)}
+  }
+  const finished=new Promise(ok=>r.onstop=ok);
+  if(r.state!=='inactive'){r.stop();await finished}
+  clearInterval(paint);lock?.release();v.audioNode.disconnect();v.audioNode.connect(ctx.destination);
+  if(abort)return;
+  output=new Blob(parts,{type:r.mimeType});
+  $('msg').textContent='Film fertig. Tippe auf „Video sichern“.'+(skipped.length?` Nicht abspielbar: ${skipped.join(', ')}`:'');
+  $('save').hidden=false;
+};
+</script></body></html>
